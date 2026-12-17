@@ -43,6 +43,34 @@ Each creates timestamped run folders with `raw.json` → `outliers.json` → `vi
 - **video-content-analyzer**: Gemini AI analysis of video hooks, structure, and CTAs. Used by all research skills.
 - **content-planner**: Orchestrates all 4 research skills in parallel, aggregates into content ideas and platform playbooks
 
+## Working for more than one client
+
+`.claude/context/` holds one set of account lists, which is the configuration for
+one business. For client work, give each client their own lists and their own
+output folder under `clients/<slug>/`, so two clients' runs cannot land in the
+same pile. See `clients/README.md`.
+
+```bash
+python3 scripts/new_client.py "Client Name"
+```
+
+Then point a fetch script at that client instead of the shared context:
+
+```bash
+python3 .claude/skills/instagram-research/scripts/fetch_instagram.py \
+  --accounts-file clients/<slug>/instagram-accounts.md \
+  --output clients/<slug>/research/instagram/$(date +%Y-%m-%d_%H%M%S)/raw.json
+```
+
+Every fetch script takes `--accounts-file`, and the YouTube channel file is read
+by the agent rather than hardcoded, so this needs no change to any script.
+
+**Client folders are gitignored. This repository is public**, and a client's name
+and the accounts they watch are not ours to publish. Only `clients/_template/`
+and `clients/README.md` are committed.
+
+Leave `.claude/context/` as HazelPiper's own configuration.
+
 ## Context Files
 
 Configure research targets in `.claude/context/`:
