@@ -31,7 +31,7 @@ Same as individual research skills:
 - `GEMINI_API_KEY` for video analysis
 - Accounts configured in `.claude/context/` for each platform
 
-**CRITICAL - Subagent Environment Setup**: Each subagent must load environment variables from the `.env` file in the `head-of-marketing` working directory before executing any API calls:
+**CRITICAL - Subagent Environment Setup**: Each subagent must load environment variables from the `.env` file in the `head-of-content` working directory before executing any API calls:
 ```bash
 export $(cat .env | grep -v '^#' | xargs)
 ```
