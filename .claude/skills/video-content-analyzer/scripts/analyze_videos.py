@@ -77,6 +77,18 @@ PLATFORM_MAPPINGS = {
         "views": ["viewCount", "views"],
         "is_video": lambda p: True,  # YouTube results are always videos
     },
+    "local": {
+        # Videos already on disk or at a direct media URL, with no scraper involved.
+        "video_url": ["videoPath", "path", "videoUrl"],
+        "post_id": ["id", "name"],
+        "caption": ["caption", "title", "text"],
+        "username": ["username", "source", "author"],
+        "url": ["url", "videoPath", "path"],
+        "likes": ["likesCount", "likes"],
+        "comments": ["commentsCount", "comments"],
+        "views": ["views", "viewCount"],
+        "is_video": lambda p: bool(get_field(p, ["videoPath", "path", "videoUrl"])),
+    },
 }
 
 VIDEO_ANALYSIS_PROMPT = '''Analyze this short-form video focusing on CONTENT STRUCTURE and HOOK TECHNIQUE.
@@ -186,13 +198,33 @@ def download_video(video_url: str, timeout: int = 60) -> bytes:
     return response.content
 
 
-def upload_video_to_gemini(client, video_bytes: bytes, display_name: str):
+MIME_TYPES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mpeg": "video/mpeg",
+    ".mpg": "video/mpeg",
+    ".avi": "video/x-msvideo",
+    ".wmv": "video/x-ms-wmv",
+    ".3gp": "video/3gpp",
+}
+
+
+def guess_mime_type(source: str) -> str:
+    """Guess a video mime type from a file name or URL, defaulting to mp4."""
+    suffix = Path(str(source).split("?")[0]).suffix.lower()
+    return MIME_TYPES.get(suffix, "video/mp4")
+
+
+def upload_video_to_gemini(client, video_bytes: bytes, display_name: str,
+                           mime_type: str = 'video/mp4'):
     """Upload video bytes to Gemini File API."""
     buffer = io.BytesIO(video_bytes)
     file = client.files.upload(
         file=buffer,
         config=types.UploadFileConfig(
-            mime_type='video/mp4',
+            mime_type=mime_type,
             display_name=display_name
         )
     )
@@ -292,25 +324,41 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
             "views": data["views"],
         }
 
+        is_remote = str(video_url).startswith(('http://', 'https://'))
+        local_path = None
+        if not is_remote:
+            local_path = Path(str(video_url)).expanduser()
+            if not local_path.is_file():
+                print(f"    Skipping - file not found: {local_path}")
+                result['error'] = f"file not found: {local_path}"
+                results.append(result)
+                continue
+
         try:
-            # Try direct URL first
-            try:
-                analysis = analyze_video(client, video_url, data["caption"])
-                if 'error' not in analysis and 'raw_analysis' not in analysis:
-                    result['analysis'] = analysis
-                    hook = analysis.get('hook', {}).get('technique', 'analyzed')
-                    print(f"    Done: {hook}")
-                    results.append(result)
-                    time.sleep(2)
-                    continue
-            except Exception:
-                print(f"    Direct URL failed, trying upload...")
+            # Remote URLs: hand Gemini the URL directly first, it is cheaper.
+            if is_remote:
+                try:
+                    analysis = analyze_video(client, video_url, data["caption"])
+                    if 'error' not in analysis and 'raw_analysis' not in analysis:
+                        result['analysis'] = analysis
+                        hook = analysis.get('hook', {}).get('technique', 'analyzed')
+                        print(f"    Done: {hook}")
+                        results.append(result)
+                        time.sleep(2)
+                        continue
+                except Exception:
+                    print(f"    Direct URL failed, trying upload...")
 
-            # Fallback: download and upload
-            video_bytes = download_video(video_url)
-            print(f"    Downloaded {len(video_bytes) / 1024 / 1024:.1f} MB")
+            # Upload path: the fallback for remote, and the only route for local files.
+            if local_path is not None:
+                video_bytes = local_path.read_bytes()
+                print(f"    Read {len(video_bytes) / 1024 / 1024:.1f} MB from disk")
+            else:
+                video_bytes = download_video(video_url)
+                print(f"    Downloaded {len(video_bytes) / 1024 / 1024:.1f} MB")
 
-            file = upload_video_to_gemini(client, video_bytes, f"{platform}_{data['post_id']}")
+            file = upload_video_to_gemini(client, video_bytes, f"{platform}_{data['post_id']}",
+                                          guess_mime_type(video_url))
             print(f"    Uploaded, processing...")
 
             file = wait_for_processing(client, file)
@@ -347,7 +395,7 @@ def main():
     parser.add_argument('--output', '-o', required=True,
                         help='Output JSON file for video analysis results')
     parser.add_argument('--platform', '-p', default='instagram',
-                        choices=['instagram', 'tiktok', 'youtube'],
+                        choices=['instagram', 'tiktok', 'youtube', 'local'],
                         help='Platform for field mapping (default: instagram)')
     parser.add_argument('--max-videos', '-n', type=int, default=5,
                         help='Maximum videos to analyze (default: 5)')
