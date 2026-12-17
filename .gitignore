@@ -35,6 +35,14 @@ youtube-research/*/
 tiktok-research/*/
 content-plans/*/
 
+# Client folders. THIS REPOSITORY IS PUBLIC. A client's name, their handles and
+# the accounts they watch are not ours to publish, and a competitor list reveals
+# their positioning. The template ships so the structure is reproducible; the
+# client data stays on the machine that made it.
+clients/*
+!clients/README.md
+!clients/_template/
+
 
 # Reference images (personal photos)
 .claude/context/reference_images/
