@@ -327,6 +327,9 @@ def analyze_video(client, video_source, caption: str, model: str = None) -> dict
         contents=[video_source, prompt],
         config=types.GenerateContentConfig(
             response_modalities=["TEXT"],
+            # JSON mode: without it the model sometimes writes loose JSON
+            # (unquoted keys) that cannot be parsed.
+            response_mime_type="application/json",
         ),
     )
 
@@ -510,6 +513,10 @@ def main():
     parser.add_argument('--model', '-m', default=None,
                         help=f'Gemini model to use (default: {GEMINI_MODEL}, '
                              'or set GEMINI_MODEL)')
+    parser.add_argument('--retry-failed', action='store_true',
+                        help='Keep the good results already in --output and '
+                             'analyze only the videos that errored, came back '
+                             'as prose, or are missing')
     parser.add_argument('--list-models', action='store_true',
                         help='List the models this API key can reach, then exit')
 
@@ -541,8 +548,39 @@ def main():
     else:
         outliers = data
     print(f"Loaded {len(outliers)} outlier posts")
+    data_list = list(outliers)
 
-    results = analyze_videos(outliers, args.platform, args.max_videos, args.model)
+    # --retry-failed: a long local run can lose a few videos to a busy model or
+    # a prose answer. Redo only those, instead of re-uploading every file.
+    kept = {}
+    if args.retry_failed and Path(args.output).is_file():
+        with open(args.output, 'r') as f:
+            previous = json.load(f)
+        for r in previous:
+            a = r.get('analysis')
+            if a and 'error' not in a and 'raw_analysis' not in a and 'error' not in r:
+                kept[str(r.get('post_id'))] = r
+        todo = [p for p in outliers
+                if str(extract_post_data(p, args.platform)['post_id']) not in kept]
+        print(f"Keeping {len(kept)} good results from {args.output}; "
+              f"retrying {len(todo)}")
+        outliers = todo
+        args.max_videos = len(todo)
+    elif args.retry_failed:
+        print(f"No earlier results at {args.output}; analyzing everything")
+
+    new_results = analyze_videos(outliers, args.platform, args.max_videos, args.model)
+
+    if kept:
+        # Merge, keeping the order the videos had in the input file.
+        by_id = dict(kept)
+        for r in new_results:
+            by_id[str(r.get('post_id'))] = r
+        order = [str(extract_post_data(p, args.platform)['post_id']) for p in data_list]
+        results = [by_id[i] for i in order if i in by_id]
+        results += [r for i, r in by_id.items() if i not in set(order)]
+    else:
+        results = new_results
 
     # Save results
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
