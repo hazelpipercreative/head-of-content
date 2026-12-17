@@ -39,6 +39,30 @@ python3 .claude/skills/video-content-analyzer/scripts/analyze_videos.py --list-m
 A retired model fails identically for every video, so the run stops after the
 first one rather than uploading the rest for nothing.
 
+## Long runs and rate limits
+
+A run of more than a handful of videos can exhaust the key's quota partway
+through. Gemini answers that with a 429, so the script waits and retries the
+upload or the analysis, starting at 20 seconds and doubling, honoring the
+`retryDelay` Google's own error names when there is one.
+
+If the quota is still refusing after those retries the run stops and writes what
+finished, instead of uploading every remaining video just to fail it the same
+way. Re-run once the quota resets. Read the partial output with:
+
+```bash
+python3 .claude/skills/video-content-analyzer/scripts/show_analysis.py teardown/video-analysis.json
+```
+
+Re-running overwrites the output file, so copy a partial result elsewhere first
+if it is worth keeping.
+
+## Reading the output
+
+`analyze_videos.py` writes nested JSON. `show_analysis.py` prints it as readable
+text: hook technique, opening line, replicable formula, the section breakdown,
+delivery, CTA, and the failures with their errors.
+
 ## Usage
 
 ```bash

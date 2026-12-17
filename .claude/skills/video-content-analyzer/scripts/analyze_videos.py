@@ -222,6 +222,43 @@ def guess_mime_type(source: str) -> str:
     return MIME_TYPES.get(suffix, "video/mp4")
 
 
+# Gemini answers a spent quota with 429 / RESOURCE_EXHAUSTED. Without a retry a
+# long run keeps going, uploading every remaining video just to fail it the same
+# way, so the whole run has to be repeated. Back off instead, and give up only
+# after the quota has stayed shut.
+RATE_LIMIT_MARKERS = ("RESOURCE_EXHAUSTED", "429", "rate limit", "quota")
+
+
+def is_rate_limited(exc) -> bool:
+    """True when an exception looks like a quota or rate-limit refusal."""
+    text = str(exc).lower()
+    return any(marker.lower() in text for marker in RATE_LIMIT_MARKERS)
+
+
+def retry_delay_from(exc, default: int) -> int:
+    """Seconds Google asked us to wait, when its error names a retryDelay."""
+    match = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+)", str(exc))
+    if match:
+        return min(int(match.group(1)), 120)
+    return default
+
+
+def call_with_retry(fn, label: str, attempts: int = 4):
+    """Run fn, retrying only rate-limit refusals with a growing wait."""
+    delay = 20
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if not is_rate_limited(e) or attempt == attempts:
+                raise
+            wait = retry_delay_from(e, delay)
+            print(f"    Rate limited on {label}, waiting {wait}s "
+                  f"(attempt {attempt}/{attempts - 1})...")
+            time.sleep(wait)
+            delay *= 2
+
+
 def upload_video_to_gemini(client, video_bytes: bytes, display_name: str,
                            mime_type: str = 'video/mp4'):
     """Upload video bytes to Gemini File API."""
@@ -375,12 +412,17 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
                 video_bytes = download_video(video_url)
                 print(f"    Downloaded {len(video_bytes) / 1024 / 1024:.1f} MB")
 
-            file = upload_video_to_gemini(client, video_bytes, f"{platform}_{data['post_id']}",
-                                          guess_mime_type(video_url))
+            file = call_with_retry(
+                lambda: upload_video_to_gemini(
+                    client, video_bytes, f"{platform}_{data['post_id']}",
+                    guess_mime_type(video_url)),
+                "upload")
             print(f"    Uploaded, processing...")
 
             file = wait_for_processing(client, file)
-            analysis = analyze_video(client, file, data["caption"], model)
+            analysis = call_with_retry(
+                lambda: analyze_video(client, file, data["caption"], model),
+                "analysis")
             result['analysis'] = analysis
 
             hook = analysis.get('hook', {}).get('technique', 'analyzed')
@@ -404,6 +446,14 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
                 print("  Google's error above names its replacement. Re-run with:")
                 print("    --model <name>, or GEMINI_MODEL=<name>")
                 print("  See what this key can reach with: --list-models")
+                break
+            if is_rate_limited(e):
+                done = sum(1 for r in results if 'analysis' in r)
+                print(f"\n  Quota is still refusing requests after retrying.")
+                print(f"  Stopping here with {done} analyzed, rather than uploading")
+                print(f"  the remaining videos just to fail them the same way.")
+                print(f"  What finished is written to the output file below.")
+                print(f"  Wait for the quota to reset, then re-run.")
                 break
 
     successful = sum(1 for r in results if 'analysis' in r)
