@@ -1,9 +1,21 @@
 # Install with: python3 -m pip install -r requirements.txt
-apify-client
+#
+# Only what the skill scripts actually import.
+
+# Video analysis with Gemini (video-content-analyzer).
+# This is the only group needed when GEMINI_API_KEY is the one key you have.
 google-genai
 requests
 python-dotenv
-opencv-python-headless
-mediapipe
-Pillow
-numpy
+
+# Scraping for x-research, instagram-research and tiktok-research.
+# Needs a paid APIFY_TOKEN, so skip it if you are not using those skills.
+apify-client
+
+# youtube-research calls the TubeLab API over plain HTTP, so it adds nothing here
+# beyond requests, but it does need a paid TUBELAB_API_KEY.
+#
+# CLAUDE.md also lists opencv-python-headless, mediapipe, Pillow and numpy.
+# Nothing in .claude/skills imports them, and mediapipe in particular is slow to
+# install and has no wheel on some Python versions, so they are left out. Add
+# them back if a skill that needs them is added.
