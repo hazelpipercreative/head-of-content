@@ -39,6 +39,16 @@ for r in ok:
     print("=" * 70)
     print(r.get("post_id", "?"))
     print("-" * 70)
+    if "raw_analysis" in a:
+        # The model answered in prose instead of the JSON it was asked for, so
+        # every structured field is missing. Print its words, not a blank form.
+        print("The model answered in prose, not JSON, so there are no hook or")
+        print("structure fields for this one. What it said:")
+        print()
+        print(textwrap.fill(str(a["raw_analysis"]).strip(), 68,
+                            initial_indent="  ", subsequent_indent="  "))
+        print()
+        continue
     print("HOOK      %s" % g(a, "hook", "technique"))
     print("  opens   %s" % g(a, "hook", "opening_line"))
     print("  why     %s" % g(a, "hook", "attention_grab"))

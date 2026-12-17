@@ -39,12 +39,15 @@ python3 .claude/skills/video-content-analyzer/scripts/analyze_videos.py --list-m
 A retired model fails identically for every video, so the run stops after the
 first one rather than uploading the rest for nothing.
 
-## Long runs and rate limits
+## Long runs, rate limits and busy models
 
 A run of more than a handful of videos can exhaust the key's quota partway
-through. Gemini answers that with a 429, so the script waits and retries the
-upload or the analysis, starting at 20 seconds and doubling, honoring the
-`retryDelay` Google's own error names when there is one.
+through, and a popular model refuses requests under load. Gemini answers those
+with a 429 and a 503, and both pass, so the script waits and retries the upload
+or the analysis. A quota refusal starts at 20 seconds and doubles, honoring the
+`retryDelay` Google's own error names; a busy model starts at 5, since it
+usually clears in seconds. A bad key or a retired model is not retried, because
+waiting cannot help either.
 
 If the quota is still refusing after those retries the run stops and writes what
 finished, instead of uploading every remaining video just to fail it the same
@@ -62,6 +65,11 @@ if it is worth keeping.
 `analyze_videos.py` writes nested JSON. `show_analysis.py` prints it as readable
 text: hook technique, opening line, replicable formula, the section breakdown,
 delivery, CTA, and the failures with their errors.
+
+The model sometimes answers in prose instead of the JSON it was asked for. That
+result is kept under `raw_analysis` and has none of the structured fields. Both
+the run and the reader say so explicitly, rather than reporting a success whose
+every field is empty. Re-running that video usually returns proper JSON.
 
 ## Usage
 

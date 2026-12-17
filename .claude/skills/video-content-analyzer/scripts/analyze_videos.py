@@ -222,17 +222,33 @@ def guess_mime_type(source: str) -> str:
     return MIME_TYPES.get(suffix, "video/mp4")
 
 
-# Gemini answers a spent quota with 429 / RESOURCE_EXHAUSTED. Without a retry a
-# long run keeps going, uploading every remaining video just to fail it the same
-# way, so the whole run has to be repeated. Back off instead, and give up only
-# after the quota has stayed shut.
+# Gemini answers a spent quota with 429 / RESOURCE_EXHAUSTED, and a busy model
+# with 503 UNAVAILABLE. Both pass. Without a retry a long run keeps going,
+# uploading every remaining video just to fail it the same way, so the whole run
+# has to be repeated. Back off instead, and give up only after it stays shut.
 RATE_LIMIT_MARKERS = ("RESOURCE_EXHAUSTED", "429", "rate limit", "quota")
+
+# A busy model and a brief server fault both clear on their own, usually in
+# seconds. Retrying one costs a wait; not retrying costs the video.
+TRANSIENT_MARKERS = ("UNAVAILABLE", "503", "500", "INTERNAL",
+                     "high demand", "deadline exceeded", "504")
 
 
 def is_rate_limited(exc) -> bool:
     """True when an exception looks like a quota or rate-limit refusal."""
     text = str(exc).lower()
     return any(marker.lower() in text for marker in RATE_LIMIT_MARKERS)
+
+
+def is_transient(exc) -> bool:
+    """True when an exception looks like a passing overload or server fault."""
+    text = str(exc).lower()
+    return any(marker.lower() in text for marker in TRANSIENT_MARKERS)
+
+
+def is_retryable(exc) -> bool:
+    """True when waiting and trying again could plausibly succeed."""
+    return is_rate_limited(exc) or is_transient(exc)
 
 
 def retry_delay_from(exc, default: int) -> int:
@@ -244,19 +260,25 @@ def retry_delay_from(exc, default: int) -> int:
 
 
 def call_with_retry(fn, label: str, attempts: int = 4):
-    """Run fn, retrying only rate-limit refusals with a growing wait."""
-    delay = 20
+    """Run fn, retrying refusals that a wait could clear, with a growing wait.
+
+    A quota refusal needs a long wait; a busy model usually clears in seconds,
+    so it starts shorter. Anything else (a bad key, a retired model) raises at
+    once, because waiting cannot help it.
+    """
     for attempt in range(1, attempts + 1):
         try:
             return fn()
         except Exception as e:
-            if not is_rate_limited(e) or attempt == attempts:
+            if not is_retryable(e) or attempt == attempts:
                 raise
-            wait = retry_delay_from(e, delay)
-            print(f"    Rate limited on {label}, waiting {wait}s "
+            quota = is_rate_limited(e)
+            base = 20 if quota else 5
+            wait = retry_delay_from(e, base * (2 ** (attempt - 1)))
+            reason = "Rate limited" if quota else "Model busy"
+            print(f"    {reason} on {label}, waiting {wait}s "
                   f"(attempt {attempt}/{attempts - 1})...")
             time.sleep(wait)
-            delay *= 2
 
 
 def upload_video_to_gemini(client, video_bytes: bytes, display_name: str,
@@ -425,8 +447,15 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
                 "analysis")
             result['analysis'] = analysis
 
-            hook = analysis.get('hook', {}).get('technique', 'analyzed')
-            print(f"    Done: {hook}")
+            # The model sometimes answers in prose instead of the JSON it was
+            # asked for. Say so, rather than reporting Done on a result whose
+            # every field is empty.
+            if 'raw_analysis' in analysis:
+                print("    Done, but the model answered in prose, not JSON."
+                      " Its text is kept under raw_analysis.")
+            else:
+                hook = analysis.get('hook', {}).get('technique', 'analyzed')
+                print(f"    Done: {hook}")
 
             # Cleanup
             try:
@@ -457,7 +486,12 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
                 break
 
     successful = sum(1 for r in results if 'analysis' in r)
+    unstructured = sum(1 for r in results
+                       if 'raw_analysis' in (r.get('analysis') or {}))
     print(f"Successfully analyzed {successful}/{len(video_posts)} videos")
+    if unstructured:
+        print(f"  {unstructured} of those came back as prose, not JSON, so they"
+              f" have no hook or structure fields. Re-running usually fixes it.")
 
     return results
 
