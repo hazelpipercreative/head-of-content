@@ -327,6 +327,9 @@ def analyze_video(client, video_source, caption: str, model: str = None) -> dict
         contents=[video_source, prompt],
         config=types.GenerateContentConfig(
             response_modalities=["TEXT"],
+            # JSON mode: without it the model sometimes writes loose JSON
+            # (unquoted keys) that cannot be parsed.
+            response_mime_type="application/json",
         ),
     )
 
