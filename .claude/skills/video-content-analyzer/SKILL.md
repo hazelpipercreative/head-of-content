@@ -25,6 +25,20 @@ Analyze short-form videos with Gemini AI to extract hooks, content structure, de
 - `GEMINI_API_KEY` environment variable
 - `google-genai` and `requests` Python packages
 
+## Choosing the model
+
+Google retires models on its own schedule, so a pinned name eventually fails with
+a 404 that names its replacement. The default is `gemini-3.5-flash-lite`. Override
+it with `--model` or the `GEMINI_MODEL` environment variable, and check what the
+current key can actually reach:
+
+```bash
+python3 .claude/skills/video-content-analyzer/scripts/analyze_videos.py --list-models
+```
+
+A retired model fails identically for every video, so the run stops after the
+first one rather than uploading the rest for nothing.
+
 ## Usage
 
 ```bash
@@ -43,6 +57,8 @@ python3 .claude/skills/video-content-analyzer/scripts/analyze_videos.py \
 | `--output`, `-o` | Output JSON file for results (required) |
 | `--platform`, `-p` | Platform: `instagram`, `tiktok`, `youtube`, or `local` (default: instagram) |
 | `--max-videos`, `-n` | Max videos to analyze (default: 5) |
+| `--model`, `-m` | Gemini model (default: `gemini-3.5-flash-lite`, or `GEMINI_MODEL`) |
+| `--list-models` | List the models this key can reach, then exit |
 
 ## Analyzing videos already on disk
 

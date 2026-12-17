@@ -34,7 +34,12 @@ try:
 except ImportError:
     pass
 
-GEMINI_MODEL = "gemini-2.5-flash"
+# Models are retired on Google's schedule, not this repo's, so a hardcoded name
+# eventually fails with a 404 naming its replacement. Override with the
+# GEMINI_MODEL environment variable or --model, and use --list-models to see
+# what the current key can actually reach.
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
 
 # Platform-specific field mappings
 PLATFORM_MAPPINGS = {
@@ -244,12 +249,22 @@ def wait_for_processing(client, file, timeout: int = 300):
     raise TimeoutError(f"File processing timeout: {file.name}")
 
 
-def analyze_video(client, video_source, caption: str) -> dict:
+def list_models(client) -> list[str]:
+    """Return the models this key can call generateContent on."""
+    names = []
+    for model in client.models.list():
+        actions = getattr(model, "supported_actions", None) or []
+        if not actions or "generateContent" in actions:
+            names.append(model.name)
+    return names
+
+
+def analyze_video(client, video_source, caption: str, model: str = None) -> dict:
     """Analyze video with Gemini."""
     prompt = VIDEO_ANALYSIS_PROMPT.format(caption=caption[:1000] if caption else "No caption")
 
     response = client.models.generate_content(
-        model=GEMINI_MODEL,
+        model=model or GEMINI_MODEL,
         contents=[video_source, prompt],
         config=types.GenerateContentConfig(
             response_modalities=["TEXT"],
@@ -264,7 +279,8 @@ def analyze_video(client, video_source, caption: str) -> dict:
     return {"error": "No response from Gemini"}
 
 
-def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos: int = 5) -> list[dict]:
+def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos: int = 5,
+                   model: str = None) -> list[dict]:
     """
     Analyze top outlier videos with Gemini AI.
 
@@ -291,6 +307,8 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
         return []
 
     client = genai.Client(api_key=api_key)
+    model = model or GEMINI_MODEL
+    print(f"Using model: {model}")
 
     # Filter to videos only using platform-specific logic
     video_posts = [p for p in outliers if is_video_post(p, platform)][:max_videos]
@@ -338,7 +356,7 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
             # Remote URLs: hand Gemini the URL directly first, it is cheaper.
             if is_remote:
                 try:
-                    analysis = analyze_video(client, video_url, data["caption"])
+                    analysis = analyze_video(client, video_url, data["caption"], model)
                     if 'error' not in analysis and 'raw_analysis' not in analysis:
                         result['analysis'] = analysis
                         hook = analysis.get('hook', {}).get('technique', 'analyzed')
@@ -362,7 +380,7 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
             print(f"    Uploaded, processing...")
 
             file = wait_for_processing(client, file)
-            analysis = analyze_video(client, file, data["caption"])
+            analysis = analyze_video(client, file, data["caption"], model)
             result['analysis'] = analysis
 
             hook = analysis.get('hook', {}).get('technique', 'analyzed')
@@ -381,6 +399,12 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
             print(f"    Error: {e}")
             result['error'] = str(e)
             results.append(result)
+            if "NOT_FOUND" in str(e) and model in str(e):
+                print(f"\n  The model {model} is not available to this key.")
+                print("  Google's error above names its replacement. Re-run with:")
+                print("    --model <name>, or GEMINI_MODEL=<name>")
+                print("  See what this key can reach with: --list-models")
+                break
 
     successful = sum(1 for r in results if 'analysis' in r)
     print(f"Successfully analyzed {successful}/{len(video_posts)} videos")
@@ -390,17 +414,38 @@ def analyze_videos(outliers: list[dict], platform: str = "instagram", max_videos
 
 def main():
     parser = argparse.ArgumentParser(description='Analyze short-form videos with Gemini AI')
-    parser.add_argument('--input', '-i', required=True,
+    parser.add_argument('--input', '-i',
                         help='Input JSON file with outlier posts')
-    parser.add_argument('--output', '-o', required=True,
+    parser.add_argument('--output', '-o',
                         help='Output JSON file for video analysis results')
     parser.add_argument('--platform', '-p', default='instagram',
                         choices=['instagram', 'tiktok', 'youtube', 'local'],
                         help='Platform for field mapping (default: instagram)')
     parser.add_argument('--max-videos', '-n', type=int, default=5,
                         help='Maximum videos to analyze (default: 5)')
+    parser.add_argument('--model', '-m', default=None,
+                        help=f'Gemini model to use (default: {GEMINI_MODEL}, '
+                             'or set GEMINI_MODEL)')
+    parser.add_argument('--list-models', action='store_true',
+                        help='List the models this API key can reach, then exit')
 
     args = parser.parse_args()
+
+    if args.list_models:
+        if not GEMINI_AVAILABLE:
+            raise SystemExit("google-genai is not installed")
+        api_key = os.environ.get('GEMINI_API_KEY')
+        if not api_key:
+            raise SystemExit("GEMINI_API_KEY not set")
+        try:
+            for name in list_models(genai.Client(api_key=api_key)):
+                print(name)
+        except Exception as e:
+            raise SystemExit(f"Could not list models: {e}")
+        return
+
+    if not args.input or not args.output:
+        raise SystemExit("--input and --output are required (or use --list-models)")
 
     print(f"Loading outliers from: {args.input}")
     with open(args.input, 'r') as f:
@@ -413,7 +458,7 @@ def main():
         outliers = data
     print(f"Loaded {len(outliers)} outlier posts")
 
-    results = analyze_videos(outliers, args.platform, args.max_videos)
+    results = analyze_videos(outliers, args.platform, args.max_videos, args.model)
 
     # Save results
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
